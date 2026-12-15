@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Εγκατάσταση VoiceCommander
+Name[en]=Install VoiceCommander
+Comment=Γραφική εγκατάσταση του VoiceCommander
+Exec=sh -c "exec \\"\\$(dirname \\"\\$1\\")/install-gui.sh\\"" sh %k
+Icon=system-software-install
+Terminal=false

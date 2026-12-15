@@ -1,0 +1,23 @@
+name: Bug report / Αναφορά προβλήματος
+description: Something does not work / Κάτι δεν λειτουργεί
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / Τι συνέβη;
+      description: What did you do, what did you expect, what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `voicecommander doctor`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Last lines of ~/.local/state/voicecommander/daemon.log (or install.log)
+      render: text

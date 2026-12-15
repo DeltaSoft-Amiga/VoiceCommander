@@ -1,0 +1,52 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck desktop-file-utils
+      - name: ShellCheck
+        run: shellcheck -S warning install.sh install-gui.sh system-setup.sh get.sh
+      - name: Compile Python
+        run: python3 -m py_compile voicecommander.py vc_tray.py
+      - name: Validate desktop file
+        run: desktop-file-validate "Εγκατάσταση VoiceCommander.desktop"
+      - name: Version matches CHANGELOG
+        run: grep -q "^## $(cat VERSION) " CHANGELOG.md
+
+  # Τα πακέτα συστήματος εγκαθίστανται πραγματικά σε κάθε διανομή
+  distro-packages:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "ubuntu:24.04", "fedora:latest", "almalinux:9",
+                "archlinux:latest", "opensuse/tumbleweed", "opensuse/leap:15.6"]
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: useradd -m tester
+      - run: bash system-setup.sh tester | tee setup.log
+      - name: Required tools present
+        run: |
+          for t in xdotool xclip wl-copy notify-send arecord; do command -v $t || { echo "missing $t"; exit 1; }; done
+          python3 -c "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk"
+          test -f /etc/udev/rules.d/70-voicecommander-uinput.rules
+          id -nG tester | grep -qw input
+          ! grep -q "Δεν εγκαταστάθηκε" setup.log
+
+  # Πλήρης εγκατάσταση ως κανονικός χρήστης
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo bash system-setup.sh "$USER"
+      - run: ./install.sh --skip-deps --cpu --no-start --no-shortcut
+      - run: ~/.local/bin/voicecommander version
+      - run: ~/.local/bin/voicecommander doctor
+      - run: ./install.sh --uninstall && test ! -e ~/.local/bin/voicecommander
