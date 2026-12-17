@@ -409,17 +409,17 @@ case "${1:-show}" in
   choose)
     if [ "${VC_NO_GUI:-0}" != 1 ] && gui_py; then run_gui; exit; fi
     k="$(ask)" || exit 1
-    out="$(apply "$k" 2>&1)"; rc=$?
+    res="$(apply "$k" 2>&1)"; rc=$?
     if [ $rc = 0 ]; then
       msg="Η υπαγόρευση ξεκινά/σταματά πλέον με: $k"
-      grep -q RELOGIN <<<"$out" && msg="$msg
+      grep -q RELOGIN <<<"$res" && msg="$msg
 
 Στο KDE ενεργοποιείται μετά από αποσύνδεση/σύνδεση."
       d_info "$msg"
     else
       d_error "Η συντόμευση δεν ορίστηκε αυτόματα σε αυτή την επιφάνεια εργασίας.
 Ορίστε την από τις ρυθμίσεις πληκτρολογίου:
-$(sed -n 's/^MANUAL: //p' <<<"$out")"
+$(sed -n 's/^MANUAL: //p' <<<"$res")"
     fi
     exit $rc ;;
   remove) remove_all; save_state "" ;;

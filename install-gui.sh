@@ -197,7 +197,7 @@ litems=()
 while IFS=$'\t' read -r code name; do
   litems+=("$code" "$name" "$(grep -qw -- "$code" <<<"$cur" && echo on || echo off)")
 done < <(python3 "$SRC/vc_languages.py"; for c in $cur; do  # και όσες άλλες έχει ήδη επιλέξει ο χρήστης
-  grep -q "^$c[[:space:]]" < <(python3 "$SRC/vc_languages.py") || printf '%s\t%s\n' "$c" "$c"; done)
+  grep -q "^${c}[[:space:]]" < <(python3 "$SRC/vc_languages.py") || printf '%s\t%s\n' "$c" "$c"; done)
 langs="$(checklist "Γλώσσες υπαγόρευσης (αλλάζουν και αργότερα: voicecommander languages …).
 Με περισσότερες από μία, η γλώσσα αναγνωρίζεται αυτόματα σε κάθε φράση." "${litems[@]}")" || exit 0
 langs="$(printf '%s' "$langs" | tr -d '"' | tr '\n' ',' | sed 's/,*$//')"

@@ -45,7 +45,7 @@ __vc_pre() {   # $1 = η γραμμή εντολής
   # DEBUG trap τρέχει όταν τα pipes μιας σωλήνωσης (a | b) είναι ήδη ανοιχτά, και αν το tee
   # κρατούσε κάποιο, το «b» δεν θα τελείωνε ποτέ. Το -i αγνοεί το Ctrl+C.
   __vc_tee="$( {
-      exec >&"$__vc_o" 2>/dev/null
+      exec 1>&"$__vc_o" 2>/dev/null
       for __vc_n in /proc/self/fd/*; do
         __vc_n="${__vc_n##*/}"
         case "$__vc_n" in 0|1|2) ;; *) exec {__vc_n}>&- ;; esac
@@ -98,7 +98,7 @@ elif [ -n "${BASH_VERSION:-}" ]; then
     if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
       PROMPT_COMMAND=(__vc_post "${PROMPT_COMMAND[@]}" __vc_arm)
     else
-      PROMPT_COMMAND="__vc_post"$'\n'"${PROMPT_COMMAND:-}"$'\n'"__vc_arm"
+      printf -v PROMPT_COMMAND '%s\n%s\n%s' __vc_post "${PROMPT_COMMAND:-}" __vc_arm
     fi
     __vc_prev="$(trap -p DEBUG)"
     if [ -n "$__vc_prev" ]; then

@@ -35,6 +35,8 @@ jobs:
                 "archlinux:latest", "opensuse/tumbleweed", "opensuse/leap:15.6"]
     container: ${{ matrix.image }}
     steps:
+      # Το opensuse/leap δεν έχει tar, που χρειάζεται το actions/checkout
+      - run: if ! command -v tar >/dev/null && command -v zypper >/dev/null; then zypper -n install tar gzip; fi
       - uses: actions/checkout@v4
       - run: useradd -m tester
       - run: bash system-setup.sh tester | tee setup.log
