@@ -28,7 +28,10 @@ check() {   # $1 = shell, $2 = περιγραφή, $3 = αναμενόμενο l
   for w in $want; do grep -qF -- "$w" "$T/log" 2>/dev/null || { echo "  λείπει: $w"; ok=0; }; done
   if grep -q "^ARGS" "$T/log" 2>/dev/null && [ -z "$want" ]; then echo "  δεν έπρεπε να καταγραφεί τίποτα"; ok=0; fi
   if grep -qF "NOT-ME" "$T/log" 2>/dev/null; then echo "  καταγράφηκε εντολή που δεν έπρεπε"; ok=0; fi
-  if [ $ok = 1 ]; then echo "✔ $sh: $what"; else echo "✘ $sh: $what"; cat "$T/log" 2>/dev/null; fail=1; fi
+  if [ $ok = 1 ]; then echo "✔ $sh: $what"; else
+    echo "✘ $sh: $what"; cat "$T/log" 2>/dev/null; fail=1
+    echo "  --- τερματικό:"; tr -d '\r' < "$T/out" | cat -v | tail -n 15 | sed 's/^/  | /'
+  fi
 }
 
 shells=(bash); command -v zsh >/dev/null && shells+=(zsh)
