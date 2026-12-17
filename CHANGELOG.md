@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- `get.sh` works without a terminal (ssh without `-t`, cron, CI); it used to stop with "/dev/tty: No such device or address".
+
 ## 1.1.0 — 2026-12-17
 - More languages: dictation in any of Whisper's 100 languages. Choose yours with `voicecommander languages el,en,de`,
   `install.sh --languages=…` or the graphical installer; "Automatic" picks among them on every phrase.

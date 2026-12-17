@@ -36,7 +36,8 @@ echo "==> VoiceCommander ($REF): λήψη / downloading…"
 fetch "https://codeload.github.com/$REPO/tar.gz/$REF" | tar -xz -C "$TMP" --strip-components=1
 
 # Το stdin είναι το pipe του curl: το install.sh παίρνει το τερματικό για τον κωδικό του sudo.
-if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+# Χωρίς τερματικό ελέγχου (ssh χωρίς -t, cron, CI) το /dev/tty υπάρχει αλλά δεν ανοίγει.
+if { : </dev/tty; } 2>/dev/null; then
   bash "$TMP/install.sh" "$@" </dev/tty
 else
   bash "$TMP/install.sh" "$@"
