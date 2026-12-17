@@ -46,7 +46,7 @@ elif have apt-get; then
   export DEBIAN_FRONTEND=noninteractive
   x apt-get update -qq >/dev/null 2>&1 || true
   install_pkgs "apt-get install -y -q" curl ca-certificates alsa-utils pulseaudio-utils xdotool xclip \
-    wl-clipboard libnotify-bin python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1
+    wl-clipboard libnotify-bin python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 espeak-ng
 elif have dnf; then
   say "Εγκατάσταση πακέτων συστήματος (dnf)…"
   # RHEL / Alma / Rocky / CentOS Stream: xdotool, xclip, wl-clipboard βρίσκονται στο EPEL
@@ -61,42 +61,43 @@ elif have dnf; then
   fi
   have curl || x dnf install -y -q curl >/dev/null 2>&1
   install_pkgs "dnf install -y -q" alsa-utils pulseaudio-utils xdotool xclip wl-clipboard libnotify \
-    python3-gobject gtk3 libayatana-appindicator-gtk3
+    python3-gobject gtk3 libayatana-appindicator-gtk3 espeak-ng
 elif have yum; then
   say "Εγκατάσταση πακέτων συστήματος (yum)…"
-  install_pkgs "yum install -y -q" curl alsa-utils xdotool xclip wl-clipboard libnotify python3-gobject gtk3
+  install_pkgs "yum install -y -q" curl alsa-utils xdotool xclip wl-clipboard libnotify python3-gobject gtk3 espeak-ng
 elif have pacman; then
   say "Εγκατάσταση πακέτων συστήματος (pacman)…"
   # Χωρίς βάση πακέτων (νέα εγκατάσταση/container) → λήψη της· αλλιώς δεν κάνουμε μερική αναβάθμιση
   if [ -z "$(ls -A /var/lib/pacman/sync 2>/dev/null)" ]; then x pacman -Sy --noconfirm >/dev/null 2>&1; fi
   install_pkgs "pacman -S --needed --noconfirm" curl alsa-utils libpulse xdotool xclip wl-clipboard libnotify \
-    python-gobject gtk3 libayatana-appindicator
+    python-gobject gtk3 libayatana-appindicator espeak-ng
   have xdotool || warn "Αν απέτυχαν πακέτα: εκτελέστε  sudo pacman -Syu  και ξανατρέξτε την εγκατάσταση"
 elif have zypper; then
   say "Εγκατάσταση πακέτων συστήματος (zypper)…"
   install_pkgs "zypper --non-interactive install" curl alsa-utils pulseaudio-utils xdotool xclip wl-clipboard \
-    libnotify-tools python3-gobject python3-gobject-Gdk typelib-1_0-Gtk-3_0 typelib-1_0-AyatanaAppIndicator3-0_1
+    libnotify-tools python3-gobject python3-gobject-Gdk typelib-1_0-Gtk-3_0 typelib-1_0-AyatanaAppIndicator3-0_1 espeak-ng
 elif have xbps-install; then
   say "Εγκατάσταση πακέτων συστήματος (xbps)…"
   install_pkgs "xbps-install -Sy" curl alsa-utils pulseaudio-utils xdotool xclip wl-clipboard libnotify \
-    python3-gobject gtk+3 libayatana-appindicator
+    python3-gobject gtk+3 libayatana-appindicator espeak-ng
 elif have eopkg; then
   say "Εγκατάσταση πακέτων συστήματος (eopkg)…"
-  install_pkgs "eopkg install -y" curl alsa-utils xdotool xclip wl-clipboard libnotify python-gobject
+  install_pkgs "eopkg install -y" curl alsa-utils xdotool xclip wl-clipboard libnotify python-gobject espeak-ng
 elif have emerge; then
   say "Εγκατάσταση πακέτων συστήματος (emerge — μπορεί να αργήσει)…"
   install_pkgs "emerge --noreplace --quiet" net-misc/curl media-sound/alsa-utils x11-misc/xdotool x11-misc/xclip \
-    gui-apps/wl-clipboard x11-libs/libnotify dev-python/pygobject dev-libs/libayatana-appindicator
+    gui-apps/wl-clipboard x11-libs/libnotify dev-python/pygobject dev-libs/libayatana-appindicator \
+    app-accessibility/espeak-ng
 elif have swupd; then
   say "Εγκατάσταση πακέτων συστήματος (swupd)…"
   install_pkgs "swupd bundle-add --quiet" curl alsa-utils xdotool desktop-gnomelibs
 elif [ -e /etc/NIXOS ]; then
   warn "NixOS: προσθέστε στο configuration.nix:"
-  warn "  environment.systemPackages = with pkgs; [ xdotool xclip wl-clipboard alsa-utils libnotify ];"
+  warn "  environment.systemPackages = with pkgs; [ xdotool xclip wl-clipboard alsa-utils libnotify espeak-ng ];"
   warn "  programs.nix-ld.enable = true;   hardware.uinput.enable = true;"
 else
   warn "Άγνωστος διαχειριστής πακέτων. Εγκαταστήστε χειροκίνητα:"
-  warn "  curl, alsa-utils, xdotool, xclip, wl-clipboard, libnotify (+ python3-gi/GTK3 για το εικονίδιο)"
+  warn "  curl, alsa-utils, xdotool, xclip, wl-clipboard, libnotify, espeak-ng (+ python3-gi/GTK3 για το εικονίδιο)"
 fi
 
 # ---------------------------------------------------------------- εικονικό πληκτρολόγιο (uinput)

@@ -176,22 +176,42 @@ ask "Καλώς ήρθατε στο VoiceCommander!
 
 # ================================================================= επιλογές
 items=(deps "Εγκατάσταση απαραίτητων πακέτων συστήματος (ζητά κωδικό)" on
-       shortcut "Πλήκτρο συντόμευσης Ctrl+Alt+V" on
-       autostart "Αυτόματη εκκίνηση κατά τη σύνδεση" on)
+       shortcut "Πλήκτρο συντόμευσης για την υπαγόρευση (το επιλέγετε στη συνέχεια)" on
+       autostart "Αυτόματη εκκίνηση κατά τη σύνδεση" on
+       shell "Ανάγνωση εξόδου εντολών τερματικού, όταν το ζητάτε (bash/zsh)" on
+       voice "Φυσική φωνή για την ανάγνωση (piper, λήψη ~60 MB ανά γλώσσα)" on)
 [ -n "$GPUNAME" ] && items+=(gpu "Επιτάχυνση με την κάρτα NVIDIA (λήψη ~1 GB, πολύ πιο γρήγορο)" on)
 sel="$(checklist "Επιλέξτε τι θα εγκατασταθεί:" "${items[@]}")" || exit 0
 sel="$(printf '%s' "$sel" | tr -d '"')"
 
-lang="$(radiolist "Γλώσσα υπαγόρευσης (αλλάζει και αργότερα από το εικονίδιο):" \
-  auto "Αυτόματη αναγνώριση (Ελληνικά ή Αγγλικά)" on \
-  el "Πάντα Ελληνικά" off \
-  en "Always English" off)" || exit 0
+KEY=""
+if grep -qx shortcut <<<"$sel"; then
+  KEY="$(bash "$SRC/vc_shortcut.sh" ask)" || exit 0
+fi
 
-args=(--wait-model "--lang=${lang:-auto}")
+# Γλώσσες: προεπιλεγμένες όσες έχει ήδη η ρύθμιση (αλλιώς Ελληνικά + English)
+cur="$(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("languages") or []))' \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/voicecommander/config.json" 2>/dev/null)" || cur=""
+[ -n "$cur" ] || cur="el en"
+litems=()
+while IFS=$'\t' read -r code name; do
+  litems+=("$code" "$name" "$(grep -qw -- "$code" <<<"$cur" && echo on || echo off)")
+done < <(python3 "$SRC/vc_languages.py"; for c in $cur; do  # και όσες άλλες έχει ήδη επιλέξει ο χρήστης
+  grep -q "^$c[[:space:]]" < <(python3 "$SRC/vc_languages.py") || printf '%s\t%s\n' "$c" "$c"; done)
+langs="$(checklist "Γλώσσες υπαγόρευσης (αλλάζουν και αργότερα: voicecommander languages …).
+Με περισσότερες από μία, η γλώσσα αναγνωρίζεται αυτόματα σε κάθε φράση." "${litems[@]}")" || exit 0
+langs="$(printf '%s' "$langs" | tr -d '"' | tr '\n' ',' | sed 's/,*$//')"
+[ -n "$langs" ] || langs="el,en"
+lang=auto
+[[ "$langs" == *,* ]] || lang="$langs"
+
+args=(--wait-model "--lang=$lang" "--languages=$langs")
 grep -qx deps <<<"$sel" || args+=(--skip-deps)
-grep -qx shortcut <<<"$sel" || args+=(--no-shortcut)
+if [ -n "$KEY" ]; then args+=("--shortcut=$KEY"); else args+=(--no-shortcut); fi
 grep -qx autostart <<<"$sel" || args+=(--no-autostart)
 grep -qx gpu <<<"$sel" || args+=(--cpu)
+grep -qx shell <<<"$sel" || args+=(--no-shell)
+grep -qx voice <<<"$sel" || args+=(--no-voice)
 
 # ================================================================= εκτέλεση
 if ! run_installer "${args[@]}"; then
@@ -207,10 +227,14 @@ msg="✅ Το VoiceCommander εγκαταστάθηκε!
 
 Πώς το χρησιμοποιείτε:
   1. Κάντε κλικ εκεί που θέλετε να γράψετε.
-  2. Πατήστε Ctrl+Alt+V και μιλήστε (ακούγεται «μπιπ»).
-  3. Πατήστε ξανά Ctrl+Alt+V — το κείμενο γράφεται αυτόματα.
+  2. Πατήστε ${KEY:-τη συντόμευση} και μιλήστε (ακούγεται «μπιπ»).
+  3. Πατήστε ξανά ${KEY:-τη συντόμευση} — το κείμενο γράφεται αυτόματα.
+
+Αλλαγή πλήκτρου: από το εικονίδιο → «Πλήκτρο συντόμευσης…».
 
 Φωνητικές εντολές: «νέα γραμμή», «νέα παράγραφος», «tab».
+Στο τερματικό: «διάβασε την έξοδο» → διαβάζεται φωναχτά η έξοδος
+της επόμενης εντολής (σε τερματικά που ανοίγετε από εδώ και πέρα).
 Ενημέρωση / απεγκατάσταση: από το μενού εφαρμογών."
 if grep -q "SHORTCUT:" "$LOG"; then
   msg="$msg

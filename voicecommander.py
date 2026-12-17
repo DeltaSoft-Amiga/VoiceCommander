@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
-"""VoiceCommander - υπαγόρευση (Ελληνικά / English) σε οποιαδήποτε εφαρμογή Linux.
+"""VoiceCommander - υπαγόρευση (Ελληνικά, English και άλλες γλώσσες) σε οποιαδήποτε εφαρμογή Linux.
 
 Χρήση:
     voicecommander daemon        εκκίνηση υπηρεσίας
     voicecommander toggle        έναρξη/τέλος υπαγόρευσης (για πλήκτρο συντόμευσης)
     voicecommander start|stop    ρητή έναρξη / τέλος
     voicecommander cancel        ακύρωση τρέχουσας ηχογράφησης
-    voicecommander lang auto|el|en
+    voicecommander lang auto|el|en|de|…   γλώσσα υπαγόρευσης (auto = αυτόματα, από τις παρακάτω)
+    voicecommander languages el,en,de    γλώσσες της αυτόματης αναγνώρισης («languages» τις δείχνει,
+                                         «languages all» δείχνει όλες τις διαθέσιμες)
     voicecommander live on|off|toggle   ζωντανή γραφή (γράφει σε κάθε παύση ενώ μιλάτε)
+    voicecommander read next     διάβασε φωναχτά την έξοδο της επόμενης εντολής στο τερματικό
+    voicecommander read on|off|toggle   ανάγνωση της εξόδου κάθε εντολής (προεπιλογή: off)
+    voicecommander say [κείμενο] εκφώνηση κειμένου ή της εισόδου (π.χ. ls | voicecommander say)
+    voicecommander hush          σταματά την ανάγνωση
+    voicecommander get-voices    λήψη φυσικών φωνών piper για τις γλώσσες σας
+    voicecommander shortcut      δείχνει το πλήκτρο συντόμευσης
+    voicecommander shortcut F9   αλλάζει το πλήκτρο (π.χ. F9, Pause, Ctrl+Alt+V, Super+Z)
+    voicecommander shortcut choose      παράθυρο επιλογής πλήκτρου
     voicecommander status | quit
     voicecommander doctor        διάγνωση συστήματος
     voicecommander version       έκδοση
@@ -16,19 +26,26 @@ from __future__ import annotations
 
 import fcntl
 import glob
+import importlib.util
 import json
 import math
 import os
 import platform
 import queue
+import re
 import shutil
 import socket
 import struct
 import subprocess
 import sys
 import threading
+import tempfile
 import time
+import urllib.parse
+import urllib.request
 import wave
+
+import vc_languages as L
 
 APP = "voicecommander"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -42,10 +59,14 @@ SOCK_PATH = os.path.join(RUNTIME_DIR, f"{APP}.sock")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), APP)
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), APP)
+VOICES_DIR = os.path.join(CACHE_DIR, "voices")
+READ_NEXT = os.path.join(RUNTIME_DIR, f"{APP}.read-next")      # τα ελέγχει το vc_shell.sh
+READ_ALWAYS = os.path.join(RUNTIME_DIR, f"{APP}.read-always")
 LOG_PATH = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")), APP, "daemon.log")
 
 DEFAULT_CONFIG = {
-    "language": "auto",          # auto (Ελληνικά ή Αγγλικά) | el | en
+    "language": "auto",          # auto (μία από τις «languages») | el | en | de | …
+    "languages": ["el", "en"],   # γλώσσες της αυτόματης αναγνώρισης ([] = όλες του Whisper)
     "model": "auto",             # auto | tiny | base | small | medium | large-v3 | large-v3-turbo
     "device": "auto",            # auto | cuda | cpu
     "cpu_threads": 0,            # 0 = αυτόματα
@@ -62,13 +83,18 @@ DEFAULT_CONFIG = {
     "live_pause_ms": 600,        # πόση παύση κλείνει μια φράση
     "live_max_chunk_s": 15,      # μέγιστη φράση χωρίς παύση
     "live_max_seconds": 1800,
+    "read_output": False,        # ανάγνωση της εξόδου ΚΑΘΕ εντολής (αλλιώς μόνο όταν ζητηθεί)
+    "read_next_timeout_s": 120,  # πόσο ισχύει το «διάβασε την έξοδο» αν δεν εκτελεστεί εντολή
+    "read_max_chars": 1500,      # μέγιστο μήκος που διαβάζεται
+    "tts_engine": "auto",        # auto | piper | espeak-ng | spd-say
+    # "tts_voice_<γλώσσα>": μοντέλο piper (.onnx), π.χ. "tts_voice_de"· αλλιώς αυτόματα από ~/.cache/voicecommander/voices
+    "tts_voice_el": "",
+    "tts_voice_en": "",
+    "tts_rate": 1.0,             # ταχύτητα ομιλίας (0.5–2.0)
 }
 
-# Συνηθισμένες «φανταστικές» φράσεις του Whisper σε θόρυβο/σιωπή.
-HALLUCINATIONS = {
-    "υπότιτλοι authorwave", "υπότιτλοι", "ευχαριστώ πολύ", "ευχαριστώ", "thank you", "thanks for watching",
-    "thank you for watching", "you", "ευχαριστούμε για την παρακολούθηση",
-}
+# Συνηθισμένες «φανταστικές» φράσεις του Whisper σε θόρυβο/σιωπή (όλων των γλωσσών).
+HALLUCINATIONS = L.hallucinations()
 
 TERMINAL_CLASSES = (
     "terminal", "konsole", "xterm", "urxvt", "rxvt", "alacritty", "kitty", "tilix",
@@ -76,12 +102,13 @@ TERMINAL_CLASSES = (
     "qterminal", "lxterminal", "mate-terminal", "ptyxis", "ghostty", "warp", "cool-retro-term",
 )
 
-# Φωνητικές εντολές: όταν ολόκληρη η φράση ταιριάζει, εκτελείται ενέργεια.
-VOICE_COMMANDS = {
-    "νέα γραμμή": "newline", "αλλαγή γραμμής": "newline", "new line": "newline", "newline": "newline",
-    "νέα παράγραφος": "paragraph", "new paragraph": "paragraph",
-    "tab": "tab", "ταμπ": "tab",
-}
+# Φωνητικές εντολές (σε όλες τις γλώσσες του vc_languages): όταν ολόκληρη η φράση ταιριάζει, εκτελείται ενέργεια.
+VOICE_COMMANDS = {"tab": "tab", **L.voice_commands()}
+
+# «… διάβασε την έξοδο» στο ΤΕΛΟΣ μιας υπαγόρευσης στο τερματικό: αφαιρείται και ενεργοποιεί την ανάγνωση.
+READ_SUFFIXES = L.read_suffixes()
+
+PIPER_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
 
 
 def log(*a):
@@ -361,34 +388,33 @@ class Transcriber:
         finally:
             self.ready.set()
 
-    def transcribe(self, audio, language: str, context="", prev: str | None = None) -> tuple[str, str]:
-        """context: κείμενο ή dict {γλώσσα: κείμενο}· χρησιμοποιείται το συμφραζόμενο της γλώσσας που βρέθηκε."""
+    def transcribe(self, audio, language: str, context="", prev: str | None = None,
+                   allowed: list[str] | None = None) -> tuple[str, str]:
+        """language: κωδικός ή «auto» (ανίχνευση μόνο ανάμεσα στις allowed· [] = όλες).
+        context: κείμενο ή dict {γλώσσα: κείμενο}· χρησιμοποιείται το συμφραζόμενο της γλώσσας που βρέθηκε."""
         self.ready.wait()
         if self.model is None:
             raise RuntimeError(self.error or "το μοντέλο δεν φορτώθηκε")
-        lang = language if language in ("el", "en") else None
+        allowed = list(allowed or [])
+        lang = language if L.valid(language) else (allowed[0] if len(allowed) == 1 else None)
         if lang is None:
-            try:  # ανίχνευση περιορισμένη σε Ελληνικά/Αγγλικά
+            try:  # ανίχνευση περιορισμένη στις γλώσσες του χρήστη
                 _, _, probs = self.model.detect_language(audio)
                 p = dict(probs)
-                pe, pn = p.get("el", 0.0), p.get("en", 0.0)
-                share = pe / (pe + pn) if pe + pn > 0 else 0.5
-                lang = "el" if share >= 0.5 else "en"
-                if prev in ("el", "en") and 0.4 < share < 0.6:
-                    lang = prev  # αβέβαιο (π.χ. πολύ σύντομη φράση): κράτα τη γλώσσα της προηγούμενης
-                log(f"γλώσσα: el={pe:.2f} en={pn:.2f} → {lang}")
+                lang = L.pick_language(p, allowed, prev)
+                top = sorted(allowed or p, key=lambda c: -p.get(c, 0.0))[:4]
+                log("γλώσσα: " + " ".join(f"{c}={p.get(c, 0.0):.2f}" for c in top) + f" → {lang}")
             except Exception:  # noqa: BLE001
                 lang = None
-        prompt = ("Γεια σας. Αυτό είναι ένα κείμενο με σωστά σημεία στίξης, τόνους και κεφαλαία."
-                  if lang == "el" else "Hello. This is a sentence with proper punctuation and capitalization.")
+        prompt = L.prompt(lang)
         if isinstance(context, dict):
             context = context.get(lang, "")
         if context:  # το προηγούμενο κείμενο της ίδιας υπαγόρευσης, για συνέχεια
-            prompt += " " + context[-200:]
+            prompt = (prompt + " " + context[-200:]).strip()
         segments, info = self.model.transcribe(
             audio, language=lang, beam_size=5, vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 500},
-            initial_prompt=prompt, condition_on_previous_text=False,
+            initial_prompt=prompt or None, condition_on_previous_text=False,
         )
         text = " ".join(s.text.strip() for s in segments).strip()
         return text, (lang or info.language)
@@ -639,6 +665,260 @@ def sound(name: str):
         pass
 
 
+# =========================================================================== Ανάγνωση (TTS)
+ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+def clean_for_speech(raw: str) -> list[str]:
+    """Αφαιρεί χρώματα/κωδικούς τερματικού, μπάρες προόδου, γραμμές-διακοσμητικά."""
+    lines = []
+    for line in ANSI_RE.sub("", raw).split("\n"):
+        line = line.rstrip("\r").rsplit("\r", 1)[-1]           # μπάρες προόδου: μόνο η τελική μορφή
+        line = "".join(c for c in line if c.isprintable())
+        line = re.sub(r"[─-▟]+", " ", line)           # γραμμές πλαισίων
+        line = re.sub(r"([^\w\s])\1{2,}", " ", line)            # ----, ====, ....
+        line = re.sub(r"\s+", " ", line).strip()
+        if any(c.isalnum() for c in line):
+            lines.append(line)
+    return lines
+
+
+def output_speech(raw: str, rc: int | None, lang: str, limit: int) -> str:
+    """Το κείμενο που θα ειπωθεί για την έξοδο μιας εντολής."""
+    t = L.say_text(lang)
+    lines = clean_for_speech(raw)
+    parts, n = [], 0
+    if rc not in (None, 0, 130) and lines:     # 130 = Ctrl+C
+        parts.append(t["fail"].format(rc))
+    for i, line in enumerate(lines):
+        if n and n + len(line) > limit:
+            parts.append(t["more"].format(len(lines) - i))
+            break
+        parts.append(line if line[-1] in ".!?;:…" else line + ".")
+        n += len(line)
+    if not lines and rc is not None:
+        parts.append(t["done"] if rc in (0, 130) else t["fail"].format(rc))
+    return "\n".join(parts)
+
+
+class Speaker:
+    """Εκφώνηση κειμένου: piper (φυσική φωνή) → espeak-ng → spd-say. Κάθε γραμμή διαβάζεται
+    με τη φωνή της γλώσσας της (από τις ρυθμισμένες, με βάση το σύστημα γραφής της)."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.gen = 0
+        self.proc: subprocess.Popen | None = None
+        self.speaking = False
+        self.lock = threading.Lock()
+        self.voices: dict = {}
+        self._espeak: bool | None = None
+
+    # -- μηχανές
+    def piper_model(self, lang: str) -> str | None:
+        p = os.path.expanduser(self.cfg.get(f"tts_voice_{lang}") or "")
+        if p:
+            return p if os.path.exists(p) else None
+        found = sorted(glob.glob(os.path.join(VOICES_DIR, f"{lang}_*.onnx")))
+        return found[0] if found else None
+
+    @staticmethod
+    def piper_module() -> bool:
+        return importlib.util.find_spec("piper") is not None
+
+    @staticmethod
+    def piper_bin() -> str | None:
+        return shutil.which("piper") or next(
+            (p for p in (os.path.expanduser("~/.local/bin/piper"),) if os.access(p, os.X_OK)), None)
+
+    def espeak_ok(self) -> bool:
+        if self._espeak is None:  # ένα χαλασμένο libespeak-ng (π.χ. στο /usr/local/lib) δίνει σφάλμα εδώ
+            self._espeak = bool(shutil.which("espeak-ng")) and run(["espeak-ng", "--version"], timeout=5).returncode == 0
+        return self._espeak
+
+    def engine(self, lang: str) -> tuple[str, str | None] | None:
+        want = self.cfg["tts_engine"]
+        for e in ([want] if want != "auto" else ["piper", "espeak-ng", "spd-say"]):
+            if e == "piper" and (self.piper_module() or self.piper_bin()):
+                m = self.piper_model(lang)
+                if m:
+                    return "piper", m
+            elif e == "espeak-ng" and self.espeak_ok():
+                return "espeak-ng", None
+            elif e == "spd-say" and shutil.which("spd-say"):
+                return "spd-say", None
+        return None
+
+    def describe(self) -> str:
+        out = []
+        for lang in L.configured(self.cfg) or [L.main_lang(self.cfg)]:
+            e = self.engine(lang)
+            out.append(f"{lang}={e[0] + (':' + os.path.basename(e[1]) if e[1] else '') if e else '—'}")
+        return " ".join(out)
+
+    # -- σύνθεση
+    def _piper_wav(self, model: str, text: str, out: str):
+        rate = float(self.cfg["tts_rate"] or 1.0)
+        if self.piper_module():
+            from piper import PiperVoice
+            v = self.voices.get(model) or PiperVoice.load(model)
+            self.voices[model] = v
+            with wave.open(out, "wb") as w:
+                if hasattr(v, "synthesize_wav"):          # piper-tts ≥ 1.3
+                    try:
+                        from piper import SynthesisConfig
+                        v.synthesize_wav(text, w, syn_config=SynthesisConfig(length_scale=1 / rate))
+                    except ImportError:
+                        v.synthesize_wav(text, w)
+                else:                                     # piper-tts 1.2
+                    v.synthesize(text, w, length_scale=1 / rate)
+            return
+        cmd = [self.piper_bin(), "-q", "-m", model, "-f", out]
+        if rate != 1.0:
+            cmd += ["--length_scale", f"{1 / rate:.2f}"]
+        r = run(cmd, inp=text.replace("\n", " "), timeout=120)
+        if r.returncode != 0:
+            raise RuntimeError("piper: " + (r.stderr or "")[-300:])
+
+    def _play(self, cmd, gen) -> None:
+        with self.lock:
+            if gen != self.gen:
+                return
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.proc.wait()
+
+    def _speak_chunk(self, lang: str, text: str, gen: int):
+        e = self.engine(lang) or self.engine("en")
+        if not e:
+            raise RuntimeError("δεν βρέθηκε μηχανή ομιλίας (εκτελέστε: voicecommander get-voices)")
+        rate = float(self.cfg["tts_rate"] or 1.0)
+        if e[0] == "spd-say":
+            r = str(max(-100, min(100, int((rate - 1) * 100))))
+            return self._play(["spd-say", "-w", "-l", lang, "-r", r, "--", text], gen)
+        fd, wav = tempfile.mkstemp(prefix="vc-tts-", suffix=".wav", dir=RUNTIME_DIR)
+        os.close(fd)
+        try:
+            if e[0] == "piper":
+                self._piper_wav(e[1], text, wav)
+            else:
+                r = run(["espeak-ng", "-v", lang, "-s", str(int(170 * rate)), "-w", wav, "--", text], timeout=60)
+                if r.returncode != 0:
+                    raise RuntimeError("espeak-ng: " + r.stderr[-300:])
+            for player in ("pw-play", "paplay", "aplay"):
+                if shutil.which(player):
+                    return self._play([player, "-q", wav] if player == "aplay" else [player, wav], gen)
+            raise RuntimeError("δεν βρέθηκε πρόγραμμα αναπαραγωγής (pw-play/paplay/aplay)")
+        finally:
+            try:
+                os.unlink(wav)
+            except OSError:
+                pass
+
+    @staticmethod
+    def chunks(text: str, default: str, langs: list[str] | None = None):
+        """(γλώσσα, κείμενο) ανά ομάδα διαδοχικών γραμμών της ίδιας γλώσσας, έως ~400 χαρακτήρες."""
+        langs = langs if langs is not None else list(L.DEFAULT_LANGS)
+        if default not in langs:
+            langs = [default] + langs
+        cur, buf = None, []
+        for line in text.split("\n"):
+            lang = L.text_lang(line, langs, default) or cur or default
+            if buf and (lang != cur or sum(len(b) for b in buf) + len(line) > 400):
+                yield cur, " ".join(buf)
+                buf = []
+            cur = lang
+            buf.append(line)
+        if buf:
+            yield cur, " ".join(buf)
+
+    def say(self, text: str, default_lang: str = ""):
+        self.stop()
+        if not text.strip():
+            return
+        with self.lock:
+            gen = self.gen
+            self.speaking = True
+        threading.Thread(target=self._run, args=(text, default_lang, gen), daemon=True).start()
+
+    def _run(self, text, default_lang, gen):
+        try:
+            for lang, chunk in self.chunks(text, default_lang or L.main_lang(self.cfg), L.configured(self.cfg)):
+                if gen != self.gen:
+                    return
+                self._speak_chunk(lang, chunk, gen)
+        except Exception as e:  # noqa: BLE001
+            log("Σφάλμα ανάγνωσης:", e)
+            notify("VoiceCommander", f"Ανάγνωση: {e}", "dialog-error", 5000)
+        finally:
+            with self.lock:
+                if gen == self.gen:
+                    self.speaking = False
+
+    def stop(self):
+        with self.lock:
+            self.gen += 1
+            self.speaking = False
+            p, self.proc = self.proc, None
+        if p and p.poll() is None:
+            p.terminate()
+            if p.args and p.args[0] == "spd-say":
+                run(["spd-say", "-S"], timeout=3)
+
+
+def _download(url: str, dest: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r, open(dest + ".part", "wb") as f:
+            shutil.copyfileobj(r, f)
+        os.replace(dest + ".part", dest)
+        return True
+    except OSError as e:
+        print(f"Αποτυχία λήψης {os.path.basename(dest)}: {e}", file=sys.stderr)
+        try:
+            os.unlink(dest + ".part")
+        except OSError:
+            pass
+        return False
+
+
+def get_voices(langs: list[str] | None = None):
+    """Κατεβάζει (μία φορά) μια φωνή piper για κάθε γλώσσα στο ~/.cache/voicecommander/voices.
+    Χωρίς ορίσματα: για τις γλώσσες της ρύθμισης."""
+    if langs is None:
+        cfg = load_config()
+        langs = L.configured(cfg)
+        if cfg["language"] != "auto" and cfg["language"] not in langs:
+            langs.append(cfg["language"])
+    os.makedirs(VOICES_DIR, exist_ok=True)
+    ok, catalog = True, None
+    for lang in langs:
+        if glob.glob(os.path.join(VOICES_DIR, f"{lang}_*.onnx")):
+            continue
+        key = L.LANGS.get(lang, {}).get("voice")
+        if not key:
+            if catalog is None:
+                try:
+                    with urllib.request.urlopen(PIPER_URL + "voices.json", timeout=60) as r:
+                        catalog = json.load(r)
+                except (OSError, ValueError) as e:
+                    print(f"Αποτυχία λήψης του καταλόγου φωνών: {e}", file=sys.stderr)
+                    catalog, ok = {}, False
+            key = L.best_voice(lang, catalog)
+            if not key:
+                if catalog:
+                    print(f"Δεν υπάρχει φωνή piper για «{lang}»· η ανάγνωση θα γίνεται με espeak-ng.")
+                continue
+        rel = urllib.parse.quote(L.piper_path(key))
+        for suffix in (".json", ""):  # πρώτα το μικρό .json: το .onnx σημαίνει «η φωνή είναι έτοιμη»
+            dest = os.path.join(VOICES_DIR, key + ".onnx" + suffix)
+            if os.path.exists(dest):
+                continue
+            print(f"Λήψη {os.path.basename(dest)}…", flush=True)
+            if not _download(PIPER_URL + rel + suffix, dest):
+                ok = False
+                break
+    if not (Speaker.piper_module() or Speaker.piper_bin()):
+        print("Σημείωση: δεν βρέθηκε το piper· εγκαταστήστε το (ή ξανατρέξτε το install.sh) για φυσική φωνή.")
+    return ok
+
+
 # =========================================================================== Daemon
 class Daemon:
     def __init__(self):
@@ -648,6 +928,8 @@ class Daemon:
         self.rec = Recorder(self.cfg)
         self.tr = Transcriber(self.cfg)
         self.typer = Typer(self.cfg)
+        self.speaker = Speaker(self.cfg)
+        self.read_next_at = 0.0
         self.state = "idle"  # idle | recording | processing
         self.lock = threading.Lock()
         self.rec_started = 0.0
@@ -661,6 +943,7 @@ class Daemon:
             if self.state != "idle":
                 return "busy:" + self.state
             self.target_class = self.typer.active_window_class()
+            self.speaker.stop()  # να μη «ακούσει» το μικρόφωνο την ανάγνωση
             try:
                 self.rec.start()
             except Exception as e:  # noqa: BLE001
@@ -808,16 +1091,19 @@ class Daemon:
         t0 = time.time()
         # Η γλώσσα ανιχνεύεται σε κάθε φράση, ώστε να γίνεται εναλλαγή Ελληνικά/Αγγλικά μέσα στην
         # ίδια υπαγόρευση. Το συμφραζόμενο κρατιέται ανά γλώσσα, για να μην ωθεί σε μετάφραση.
-        text, lang = self.tr.transcribe(audio, self.cfg["language"], s["context"], prev=s["lang"])
-        if lang in ("el", "en"):
+        text, lang = self.tr.transcribe(audio, self.cfg["language"], s["context"], prev=s["lang"],
+                                        allowed=L.configured(self.cfg))
+        if lang:
             s["lang"] = lang
         log(f"[live {lang}] {secs:.1f}s ήχου σε {time.time()-t0:.2f}s: {text!r}")
         norm = text.lower().strip(" .,!;·?…\"'")
         if not norm or norm in HALLUCINATIONS:
             return
-        if norm in VOICE_COMMANDS:
-            self.typer.key(VOICE_COMMANDS[norm])
+        if norm in VOICE_COMMANDS and self.voice_command(VOICE_COMMANDS[norm]):
             s["after_break"] = True
+            return
+        text = self.read_suffix(text)
+        if not text:
             return
         if self.typer.is_terminal(self.target_class):
             if self.cfg["strip_period_in_terminal"]:
@@ -829,6 +1115,83 @@ class Daemon:
         self.typer.type_text(text, self.target_class)
         s["typed"], s["after_break"] = True, False
         s["context"][lang] = (s["context"].get(lang, "") + " " + text.strip())[-200:]
+
+    def voice_command(self, action: str) -> bool:
+        """Εκτελεί φωνητική εντολή· False = να γραφτεί ως κείμενο."""
+        if action == "readnext":
+            # Σε γνωστό παράθυρο που δεν είναι τερματικό (X11), η φράση είναι απλό κείμενο.
+            if self.target_class and not self.typer.is_terminal(self.target_class):
+                return False
+            self.set_read("next")
+            return True
+        self.typer.key(action)
+        return True
+
+    def read_suffix(self, text: str) -> str:
+        """Αν η υπαγόρευση τελειώνει σε «διάβασε την έξοδο», την αφαιρεί και ενεργοποιεί την ανάγνωση."""
+        if self.target_class and not self.typer.is_terminal(self.target_class):
+            return text
+        t = text.rstrip(" .,!;·?…\"'")
+        for suf in READ_SUFFIXES:
+            if t.lower().endswith(suf) and len(t) > len(suf):
+                self.set_read("next")
+                return t[: -len(suf)].rstrip(" ,.;·")
+        return text
+
+    # -- ανάγνωση εξόδου εντολών (μέσω vc_shell.sh)
+    def _sync_read_flag(self):
+        try:
+            if self.cfg["read_output"]:
+                open(READ_ALWAYS, "w").close()
+            else:
+                os.unlink(READ_ALWAYS)
+        except OSError:
+            pass
+
+    def _expire_read_next(self, at):
+        time.sleep(max(5, self.cfg["read_next_timeout_s"]))
+        if self.read_next_at == at:
+            try:
+                os.unlink(READ_NEXT)
+            except OSError:
+                pass
+
+    def set_read(self, arg: str):
+        if arg == "next":
+            self.read_next_at = at = time.time()
+            open(READ_NEXT, "w").close()
+            threading.Thread(target=self._expire_read_next, args=(at,), daemon=True).start()
+            notify("🔊 Ανάγνωση εξόδου", "Θα διαβαστεί η έξοδος της επόμενης εντολής στο τερματικό",
+                   "audio-speakers", 2500)
+            return "read=next"
+        if arg in ("on", "off", "toggle"):
+            self.cfg["read_output"] = (not self.cfg["read_output"]) if arg == "toggle" else arg == "on"
+            save_config(self.cfg)
+            self._sync_read_flag()
+            return "read=" + ("on" if self.cfg["read_output"] else "off")
+        return "error: next|on|off|toggle"
+
+    def speak_file(self, rc: str, path: str):
+        """Διαβάζει (και σβήνει) αρχείο εξόδου που έγραψε το vc_shell.sh ή το «say»."""
+        path = os.path.realpath(path)
+        if os.path.dirname(path) != os.path.realpath(RUNTIME_DIR) or not os.path.basename(path).startswith("vc-"):
+            return "error: μη έγκυρο αρχείο"
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                raw = f.read(400_000)
+        except OSError as e:
+            return f"error: {e}"
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        code = int(rc) if rc.lstrip("-").isdigit() else None
+        lang = L.main_lang(self.cfg)
+        text = output_speech(raw, code, lang, int(self.cfg["read_max_chars"]))
+        log(f"Ανάγνωση ({len(text)} χαρακτήρες, κωδικός {rc})")
+        self.speaker.say(text, lang)
+        return "speaking"
 
     def set_live(self, arg: str):
         if arg in ("on", "off", "toggle"):
@@ -858,14 +1221,16 @@ class Daemon:
             if not self.tr.ready.is_set():
                 notify("VoiceCommander", "Φόρτωση μοντέλου… (μόνο την πρώτη φορά)", "emblem-synchronizing", 3000)
             t0 = time.time()
-            text, lang = self.tr.transcribe(audio, self.cfg["language"])
+            text, lang = self.tr.transcribe(audio, self.cfg["language"], allowed=L.configured(self.cfg))
             log(f"[{lang}] {secs:.1f}s ήχου σε {time.time()-t0:.2f}s: {text!r}")
             if not text:
                 notify("VoiceCommander", "Δεν αναγνωρίστηκε ομιλία", "dialog-information", 1500)
                 return
             norm = text.lower().strip(" .,!;·?…\"'")
-            if norm in VOICE_COMMANDS:
-                self.typer.key(VOICE_COMMANDS[norm])
+            if norm in VOICE_COMMANDS and self.voice_command(VOICE_COMMANDS[norm]):
+                return
+            text = self.read_suffix(text)
+            if not text:
                 return
             if self.cfg["strip_period_in_terminal"] and self.typer.is_terminal(self.target_class):
                 text = text.rstrip(".")
@@ -880,16 +1245,34 @@ class Daemon:
             self.state = "idle"
 
     def set_language(self, lang: str):
-        if lang in ("auto", "el", "en"):
+        lang = lang.lower()
+        if lang == "auto" or L.valid(lang):
             self.cfg["language"] = lang
             save_config(self.cfg)
             return "language=" + lang
-        return "error: auto|el|en"
+        return "error: auto ή κωδικός γλώσσας (el, en, de, fr, …)"
+
+    def set_languages(self, arg: str):
+        """Οι γλώσσες της αυτόματης αναγνώρισης· «all» = όλες του Whisper."""
+        if arg.strip().lower() in ("all", "any", "*"):
+            langs = []
+        else:
+            try:
+                langs = L.parse_list(arg)
+            except ValueError as e:
+                return f"error: άγνωστη γλώσσα «{e}»"
+            if not langs:
+                return "languages=" + (",".join(L.configured(self.cfg)) or "all")
+        self.cfg["languages"] = langs
+        save_config(self.cfg)
+        return "languages=" + (",".join(langs) or "all")
 
     def status(self) -> dict:
         return {"state": self.state, "model": "ready" if self.tr.model else ("error" if self.tr.error else "loading"),
                 "model_info": self.tr.info, "error": self.tr.error, "language": self.cfg["language"],
-                "live": bool(self.cfg["live"]),
+                "languages": L.configured(self.cfg),
+                "live": bool(self.cfg["live"]), "read_output": bool(self.cfg["read_output"]),
+                "read_next": os.path.exists(READ_NEXT), "speaking": self.speaker.speaking,
                 "typing": self.typer.method(), "audio": self.rec.working}
 
     # -- IPC
@@ -906,8 +1289,17 @@ class Daemon:
             return self.stop(cancel=True)
         if cmd == "lang" and len(parts) > 1:
             return self.set_language(parts[1])
+        if cmd == "languages":
+            return self.set_languages(" ".join(parts[1:]))
         if cmd == "live":
             return self.set_live(parts[1] if len(parts) > 1 else "toggle")
+        if cmd == "read":
+            return self.set_read(parts[1] if len(parts) > 1 else "next")
+        if cmd == "speak" and len(parts) > 2:
+            return self.speak_file(parts[1], line.strip().split(None, 2)[2])
+        if cmd == "hush":
+            self.speaker.stop()
+            return "quiet"
         if cmd == "status-json":
             return json.dumps(self.status(), ensure_ascii=False)
         if cmd == "status":
@@ -947,6 +1339,12 @@ class Daemon:
             self.rec.stop()
         except Exception:  # noqa: BLE001
             pass
+        self.speaker.stop()
+        for f in (READ_ALWAYS, READ_NEXT):
+            try:
+                os.unlink(f)
+            except OSError:
+                pass
         if self.typer._kbd:
             self.typer._kbd.close()
         try:
@@ -965,8 +1363,9 @@ class Daemon:
         srv.bind(SOCK_PATH)
         os.chmod(SOCK_PATH, 0o600)
         srv.listen(5)
+        self._sync_read_flag()
         log(f"VoiceCommander: {platform.machine()}, {desktop() or '?'}, "
-            f"{'wayland' if is_wayland() else 'x11'}, typing={self.typer.method()}")
+            f"{'wayland' if is_wayland() else 'x11'}, typing={self.typer.method()}, tts={self.speaker.describe()}")
         threading.Thread(target=self.tr.load, daemon=True).start()
         if self.cfg["tray"] and "--no-tray" not in sys.argv:
             self.spawn_tray()
@@ -1036,6 +1435,19 @@ def doctor():
     print(f"{ok if t.clipboard_tool() else warn} Πρόχειρο: {t.clipboard_tool() or 'κανένα'}")
     for tool in ("xdotool", "wtype", "ydotool", "notify-send"):
         print(f"{ok if shutil.which(tool) else ' '} {tool}: {shutil.which(tool) or '—'}")
+    sp = Speaker(cfg)
+    langs = L.configured(cfg)
+    print(f"{ok} Γλώσσες: {cfg['language']} | αυτόματη αναγνώριση ανάμεσα σε: "
+          f"{', '.join(f'{L.name(c)} ({c})' for c in langs) or 'όλες'}")
+    tts = {lang: sp.engine(lang) for lang in (langs or [L.main_lang(cfg)])}
+    for lang, e in tts.items():
+        print(f"{ok if e and e[0] == 'piper' else (warn if e else bad)} Ανάγνωση ({lang}): "
+              f"{(e[0] + (' — ' + e[1] if e[1] else '')) if e else 'καμία μηχανή (voicecommander get-voices)'}")
+    if shutil.which("espeak-ng") and not sp.espeak_ok():
+        print(f"{warn} Το espeak-ng είναι εγκατεστημένο αλλά δεν λειτουργεί (σύγκρουση βιβλιοθήκης libespeak-ng;)")
+    hook = any(os.path.exists(os.path.expanduser(f)) and "vc_shell.sh" in open(os.path.expanduser(f), errors="replace").read()
+               for f in ("~/.bashrc", "~/.zshrc"))
+    print(f"{ok if hook else warn} Ανάγνωση εξόδου τερματικού (vc_shell.sh στο ~/.bashrc/~/.zshrc): {hook}")
     has_tray = any(run([p, "-c", "import gi; gi.require_version('Gtk','3.0')"]).returncode == 0
                    for p in ("/usr/bin/python3",) if os.path.exists(p))
     print(f"{ok if has_tray else warn} Tray (python3-gi): {has_tray}")
@@ -1060,6 +1472,32 @@ def main():
         ensure_cuda_libs_and_reexec()
         doctor()
         return
+    if cmd == "shortcut":
+        sc = os.path.join(HERE, "vc_shortcut.sh")
+        act = args[1:] or ["show"]
+        if act[0] not in ("show", "choose", "remove", "check", "ask"):
+            act = ["set", "+".join(act)]
+        os.execvp("bash", ["bash", sc] + act)
+    if cmd == "get-voices":
+        try:
+            langs = L.parse_list(args[1:]) or None
+        except ValueError as e:
+            sys.exit(f"Άγνωστη γλώσσα: {e}")
+        sys.exit(0 if get_voices(langs) else 1)
+    if cmd == "languages" and args[1:2] == ["all"]:
+        print("Με φωνητικές εντολές και φωνή:")
+        for c, d in L.LANGS.items():
+            print(f"  {c:4} {d['name']}")
+        print("Υπαγόρευση και ανάγνωση (φωνή piper όπου υπάρχει, αλλιώς espeak-ng):")
+        print("  " + " ".join(c for c in L.WHISPER_LANGS if c not in L.LANGS))
+        return
+    if cmd == "say":
+        text = " ".join(args[1:]) if len(args) > 1 else sys.stdin.read()
+        os.makedirs(RUNTIME_DIR, mode=0o700, exist_ok=True)
+        fd, path = tempfile.mkstemp(prefix="vc-say-", dir=RUNTIME_DIR)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        args = ["speak", "-", path]
     if cmd == "daemon":
         if send("status", 1) is not None:
             print("Η υπηρεσία τρέχει ήδη.")
@@ -1078,6 +1516,10 @@ def main():
             sys.exit(1)
         resp = send(line)
     print(resp)
+    # Νέα γλώσσα: φέρε και τη φωνή της (μόνο αν υπάρχει το piper)
+    if cmd in ("lang", "languages") and resp and not resp.startswith("error") and len(args) > 1 \
+            and (Speaker.piper_module() or Speaker.piper_bin()):
+        get_voices()
 
 
 if __name__ == "__main__":

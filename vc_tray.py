@@ -4,7 +4,9 @@
 Χρησιμοποιεί AppIndicator (KDE, GNOME με επέκταση, Ubuntu, Cinnamon, XFCE, MATE)
 ή, αν δεν υπάρχει, το κλασικό Gtk.StatusIcon (XFCE, MATE, Cinnamon, LXDE)."""
 import json
+import os
 import socket
+import subprocess
 import sys
 import threading
 import warnings
@@ -14,7 +16,11 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import vc_languages as L  # noqa: E402
+
 SOCK = sys.argv[1]
+SHORTCUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vc_shortcut.sh")
 ICONS = {"idle": "audio-input-microphone", "recording": "media-record",
          "processing": "emblem-synchronizing", "loading": "emblem-downloads", "error": "dialog-error"}
 LABELS = {"idle": "σε αναμονή", "recording": "ηχογράφηση…", "processing": "επεξεργασία…",
@@ -67,6 +73,7 @@ class Tray:
             self.icon.connect("activate", lambda *_: send_async("toggle"))
             self.icon.connect("popup-menu", lambda i, b, t: self.menu.popup(
                 None, None, Gtk.StatusIcon.position_menu, i, b, t))
+        self.shortcut_label()
         GLib.timeout_add(400, self.poll)
 
     def build_menu(self):
@@ -75,18 +82,27 @@ class Tray:
         self.toggle_item.connect("activate", lambda *_: send_async("toggle"))
         m.append(self.toggle_item)
         m.append(Gtk.SeparatorMenuItem())
-        group, self.lang_items = None, {}
-        for code, label in (("auto", "Αυτόματα (Ελληνικά/English)"), ("el", "Ελληνικά"), ("en", "English")):
-            it = Gtk.RadioMenuItem.new_with_label_from_widget(group, label)
-            group = group or it
-            it.connect("toggled", self.on_lang, code)
-            self.lang_items[code] = it
-            m.append(it)
-        m.append(Gtk.SeparatorMenuItem())
+        self.lang_items, self.lang_key = {}, None
+        self.lang_sep = Gtk.SeparatorMenuItem()  # οι γλώσσες μπαίνουν πριν από αυτό (set_langs)
+        m.append(self.lang_sep)
         self.live_item = Gtk.CheckMenuItem(label="Ζωντανή γραφή (γράφει σε κάθε παύση)")
         self.live_item.connect("toggled", self.on_live)
         m.append(self.live_item)
         m.append(Gtk.SeparatorMenuItem())
+        rn = Gtk.MenuItem(label="🔊 Διάβασε την έξοδο της επόμενης εντολής")
+        rn.connect("activate", lambda *_: send_async("read next"))
+        m.append(rn)
+        self.read_item = Gtk.CheckMenuItem(label="Ανάγνωση εξόδου κάθε εντολής")
+        self.read_item.connect("toggled", self.on_read)
+        m.append(self.read_item)
+        self.hush_item = Gtk.MenuItem(label="🔇 Σταμάτα την ανάγνωση")
+        self.hush_item.connect("activate", lambda *_: send_async("hush"))
+        self.hush_item.set_sensitive(False)
+        m.append(self.hush_item)
+        m.append(Gtk.SeparatorMenuItem())
+        self.key_item = Gtk.MenuItem(label="⌨ Πλήκτρο συντόμευσης…")
+        self.key_item.connect("activate", self.on_shortcut)
+        m.append(self.key_item)
         self.info_item = Gtk.MenuItem(label="…")
         self.info_item.set_sensitive(False)
         m.append(self.info_item)
@@ -96,6 +112,30 @@ class Tray:
         m.show_all()
         return m
 
+    def set_langs(self, langs: list, current: str):
+        """Επιλογές γλώσσας: «Αυτόματα» + οι ρυθμισμένες (+ η τρέχουσα, αν είναι εκτός λίστας)."""
+        codes = ["auto"] + list(langs) + ([current] if current not in langs and current != "auto" else [])
+        if codes == self.lang_key:
+            return
+        self.lang_key = codes
+        for it in self.lang_items.values():
+            self.menu.remove(it)
+        self.lang_items = {}
+        pos = self.menu.get_children().index(self.lang_sep)
+        group = None
+        for code in codes:
+            if code == "auto":
+                label = "Αυτόματα (" + ("/".join(L.name(c) for c in langs) if langs else "όλες οι γλώσσες") + ")"
+            else:
+                label = L.name(code) + ("" if code in L.LANGS else f" ({code})")
+            it = Gtk.RadioMenuItem.new_with_label_from_widget(group, label)
+            group = group or it
+            it.connect("toggled", self.on_lang, code)
+            it.show()
+            self.lang_items[code] = it
+            self.menu.insert(it, pos)
+            pos += 1
+
     def on_lang(self, item, code):
         if item.get_active() and not self.updating:
             send_async("lang " + code)
@@ -103,6 +143,23 @@ class Tray:
     def on_live(self, item):
         if not self.updating:
             send_async("live " + ("on" if item.get_active() else "off"))
+
+    def shortcut_label(self):
+        try:
+            key = subprocess.run(["bash", SHORTCUT, "show"], capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            key = ""
+        self.key_item.set_label(f"⌨ Πλήκτρο συντόμευσης: {key or '—'} (αλλαγή…)")
+
+    def on_shortcut(self, *_):
+        def run():
+            subprocess.run(["bash", SHORTCUT, "choose"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            GLib.idle_add(self.shortcut_label)
+        threading.Thread(target=run, daemon=True).start()
+
+    def on_read(self, item):
+        if not self.updating:
+            send_async("read " + ("on" if item.get_active() else "off"))
 
     def poll(self):
         r = send("status-json")
@@ -120,12 +177,17 @@ class Tray:
         state = s["state"]
         if state == "idle" and s["model"] in ("loading", "error"):
             state = s["model"]
-        key = (state, s["language"], s.get("model_info"), s.get("live"))
+        langs = s.get("languages", L.DEFAULT_LANGS)
+        key = (state, s["language"], tuple(langs), s.get("model_info"), s.get("live"), s.get("read_output"),
+               s.get("speaking"))
         if key != self.shown:
             self.shown = key
             self.updating = True
+            self.set_langs(langs, s["language"])
             self.lang_items[s["language"]].set_active(True)
             self.live_item.set_active(bool(s.get("live")))
+            self.read_item.set_active(bool(s.get("read_output")))
+            self.hush_item.set_sensitive(bool(s.get("speaking")))
             self.updating = False
             self.toggle_item.set_label("■ Τέλος υπαγόρευσης" if state == "recording" else "▶ Έναρξη υπαγόρευσης")
             self.info_item.set_label(f"Μοντέλο: {s.get('model_info') or LABELS[state]}")

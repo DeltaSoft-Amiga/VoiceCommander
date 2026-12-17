@@ -15,10 +15,9 @@ APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 AUTOSTART="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/voicecommander/config.json"
 PYVER="3.12"
-SHORTCUT_X="<Primary><Alt>v"   # Ctrl+Alt+V
-SHORTCUT_KDE="Ctrl+Alt+V"
+SHORTCUT_KEY=""                 # κενό = όπως είναι ήδη (νέα εγκατάσταση: Ctrl+Alt+V)
 
-SKIP_DEPS=0; SKIP_SHORTCUT=0; CPU_ONLY=0; NO_START=0; UNINSTALL=0; PURGE=0; NO_AUTOSTART=0; WAIT_MODEL=0; LANG_OPT=""
+NO_SHELL=0; NO_VOICE=0; SKIP_DEPS=0; SKIP_SHORTCUT=0; CPU_ONLY=0; NO_START=0; UNINSTALL=0; PURGE=0; NO_AUTOSTART=0; WAIT_MODEL=0; LANG_OPT=""; LANGS_OPT=""
 VERSION="$(cat "$SRC/VERSION" 2>/dev/null || echo dev)"
 for a in "$@"; do
   case "$a" in
@@ -27,14 +26,24 @@ for a in "$@"; do
     --no-autostart) NO_AUTOSTART=1 ;;
     --cpu) CPU_ONLY=1 ;;
     --no-start) NO_START=1 ;;
+    --no-shell) NO_SHELL=1 ;;
+    --no-voice) NO_VOICE=1 ;;
     --wait-model) WAIT_MODEL=1 ;;
-    --lang=auto|--lang=el|--lang=en) LANG_OPT="${a#--lang=}" ;;
+    --lang=*) LANG_OPT="${a#--lang=}" ;;
+    --languages=*) LANGS_OPT="${a#--languages=}" ;;
+    --shortcut=*) SHORTCUT_KEY="${a#--shortcut=}" ;;
     --uninstall) UNINSTALL=1 ;;
     --purge) UNINSTALL=1; PURGE=1 ;;
     -V|--version) echo "VoiceCommander $VERSION"; exit 0 ;;
     -h|--help)
-      echo "Χρήση: $0 [--cpu] [--lang=auto|el|en] [--skip-deps] [--no-shortcut] [--no-autostart]"
-      echo "          [--no-start] [--wait-model] [--uninstall | --purge] [--version]"
+      echo "Χρήση: $0 [--cpu] [--lang=auto|el|en|…] [--languages=el,en,…] [--shortcut=ΠΛΗΚΤΡΑ] [--skip-deps]"
+      echo "          [--no-shortcut] [--no-autostart] [--no-start] [--wait-model] [--no-shell] [--no-voice]"
+      echo "          [--uninstall | --purge] [--version]"
+      echo "  --lang       γλώσσα υπαγόρευσης: auto (αυτόματα, από τις --languages) ή κωδικός, π.χ. --lang=de"
+      echo "  --languages  γλώσσες της αυτόματης αναγνώρισης, π.χ. --languages=el,en,de (προεπιλογή: el,en)"
+      echo "  --shortcut  πλήκτρο υπαγόρευσης, π.χ. --shortcut=F9 ή --shortcut=Ctrl+Alt+V (αλλάζει και αργότερα)"
+      echo "  --no-shell  χωρίς ανάγνωση εξόδου εντολών (δεν αλλάζει ~/.bashrc / ~/.zshrc)"
+      echo "  --no-voice  χωρίς φυσική φωνή piper (~60 MB ανά γλώσσα)· η ανάγνωση γίνεται με espeak-ng"
       echo "  --purge  απεγκατάσταση + διαγραφή ρυθμίσεων, μοντέλων φωνής και κανόνα udev"; exit 0 ;;
     *) echo "Άγνωστη επιλογή: $a"; exit 1 ;;
   esac
@@ -46,6 +55,19 @@ warn() { printf "${C2} !${C0}  %s\n" "$*"; }
 die()  { printf "${C3} ✘${C0}  %s\n" "$*"; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# Έλεγχος γλωσσών πριν αρχίσει οτιδήποτε
+LANG_OPT="${LANG_OPT,,}"; LANGS_OPT="${LANGS_OPT,,}"
+# shellcheck disable=SC2086  # η λίστα χωρίζεται σκόπιμα σε λέξεις
+for c in ${LANG_OPT:+"$LANG_OPT"} ${LANGS_OPT//,/ }; do
+  [ "$c" = auto ] && [ "$c" = "$LANG_OPT" ] && continue
+  grep -qwF -- "$c" <<<"$(sed -n '/^WHISPER_LANGS = (/,/^)/p' "$SRC/vc_languages.py")" ||
+    { echo "Άγνωστη γλώσσα: $c (π.χ. el, en, de, fr, es, it — δείτε: voicecommander languages all)"; exit 1; }
+done
+
+if [ -n "$SHORTCUT_KEY" ]; then
+  SHORTCUT_KEY="$(bash "$SRC/vc_shortcut.sh" check "$SHORTCUT_KEY")" ||
+    die "Μη έγκυρη συντόμευση (π.χ. --shortcut=F9, --shortcut=Pause, --shortcut=Ctrl+Alt+V)"
+fi
 [ "$(id -u)" -eq 0 ] && die "Μην τρέχετε την εγκατάσταση ως root/sudo — τρέξτε την ως κανονικός χρήστης."
 
 SESSION="${XDG_SESSION_TYPE:-}"
@@ -70,59 +92,25 @@ run_root() {
 MARK_BEGIN="# >>> voicecommander >>>"; MARK_END="# <<< voicecommander <<<"
 wm_block_remove() {  # $1 = αρχείο
   if [ -f "$1" ] && grep -qF "$MARK_BEGIN" "$1"; then
-    sed -i "\|^$MARK_BEGIN\$|,\|^$MARK_END\$|d" "$1"
+    sed -i --follow-symlinks "\|^$MARK_BEGIN\$|,\|^$MARK_END\$|d" "$1"
   fi
   return 0
 }
 wm_block_add() {     # $1 = αρχείο, $2 = γραμμή
   wm_block_remove "$1"
-  sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$1"   # χωρίς κενές γραμμές στο τέλος
+  sed -i --follow-symlinks -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$1"   # χωρίς κενές γραμμές στο τέλος
   printf '\n%s\n%s\n%s\n' "$MARK_BEGIN" "$2" "$MARK_END" >> "$1"
 }
-first_file() { local f; for f in "$@"; do [ -f "$f" ] && { echo "$f"; return 0; }; done; return 1; }
-lxqt_remove() {      # αφαιρεί την ενότητα του VoiceCommander από το globalkeyshortcuts.conf
-  [ -f "$LXQT_CFG" ] || return 0
-  awk 'BEGIN{RS="";ORS="\n\n"} !/voicecommander/' "$LXQT_CFG" > "$LXQT_CFG.tmp" && mv "$LXQT_CFG.tmp" "$LXQT_CFG"
-}
-# Το lxqt-globalkeysd ξαναγράφει το αρχείο του όταν κλείνει: σταματά πριν την αλλαγή, ξεκινά μετά.
-lxqt_edit() {        # $1 = συνάρτηση που κάνει την αλλαγή
-  local running=0
-  if pgrep -u "$(id -u)" -x lxqt-globalkeysd >/dev/null 2>&1; then
-    running=1; pkill -u "$(id -u)" -x lxqt-globalkeysd; sleep 1
-  fi
-  "$1"
-  if [ $running = 1 ]; then (setsid lxqt-globalkeysd >/dev/null 2>&1 &); fi
-}
-CFGH="${XDG_CONFIG_HOME:-$HOME/.config}"
-SWAY_CFG="$(first_file "$CFGH/sway/config" "$HOME/.sway/config" || true)"
-I3_CFG="$(first_file "$CFGH/i3/config" "$HOME/.i3/config" || true)"
-HYPR_CFG="$(first_file "$CFGH/hypr/hyprland.conf" || true)"
-COSMIC_CFG="$CFGH/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom"
-LXQT_CFG="$CFGH/lxqt/globalkeyshortcuts.conf"
+SHELL_RCS=("$HOME/.bashrc" "${ZDOTDIR:-$HOME}/.zshrc")
 
 # ======================================================================= uninstall
 if [ "$UNINSTALL" = 1 ]; then
   say "Απεγκατάσταση VoiceCommander…"
   "$BIN/voicecommander" quit >/dev/null 2>&1 || true
   pkill -u "$(id -u)" -f "voicecommander/vc_tray.py" 2>/dev/null || true
+  VC_CMD="$BIN/voicecommander" bash "$SRC/vc_shortcut.sh" remove >/dev/null 2>&1 || true
   rm -rf "$PREFIX" "$BIN/voicecommander" "$APPS"/voicecommander*.desktop "$AUTOSTART/voicecommander.desktop"
-  if have xfconf-query; then xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/$SHORTCUT_X" -r 2>/dev/null || true; fi
-  if have dconf; then
-    dconf reset -f /org/cinnamon/desktop/keybindings/custom-keybindings/voicecommander/ 2>/dev/null || true
-    dconf reset -f /org/mate/desktop/keybindings/voicecommander/ 2>/dev/null || true
-  fi
-  if have gsettings && grep -q org.gnome.settings-daemon.plugins.media-keys <<<"$(gsettings list-schemas 2>/dev/null)"; then
-    base=org.gnome.settings-daemon.plugins.media-keys
-    cur="$(gsettings get $base custom-keybindings)"
-    new="$(printf '%s' "$cur" | sed "s#, '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/voicecommander/'##; s#'/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/voicecommander/',\? \?##")"
-    [ "$new" = "[]" ] && new="@as []"
-    [ "$new" != "$cur" ] && gsettings set $base custom-keybindings "$new" 2>/dev/null || true
-  fi
-  KW="$(command -v kwriteconfig6 || command -v kwriteconfig5 || true)"
-  [ -n "$KW" ] && "$KW" --file kglobalshortcutsrc --group services --group voicecommander-toggle.desktop --key _launch --delete 2>/dev/null || true
-  for f in "$SWAY_CFG" "$I3_CFG" "$HYPR_CFG"; do [ -n "$f" ] && wm_block_remove "$f"; done
-  [ -f "$COSMIC_CFG" ] && sed -i '/voicecommander toggle/d' "$COSMIC_CFG"
-  if [ -f "$LXQT_CFG" ] && grep -q voicecommander "$LXQT_CFG"; then lxqt_edit lxqt_remove; fi
+  for f in "${SHELL_RCS[@]}"; do wm_block_remove "$f"; done
   if [ "$PURGE" = 1 ]; then
     say "Διαγραφή ρυθμίσεων και μοντέλων φωνής…"
     rm -rf "$(dirname "$CONFIG")" "${XDG_CACHE_HOME:-$HOME/.cache}/voicecommander" \
@@ -192,9 +180,13 @@ fi
 say "Αντιγραφή αρχείων εφαρμογής…"
 install -m 755 "$SRC/voicecommander.py" "$PREFIX/voicecommander.py"
 install -m 755 "$SRC/vc_tray.py" "$PREFIX/vc_tray.py"
+install -m 644 "$SRC/vc_languages.py" "$PREFIX/vc_languages.py"
+install -m 644 "$SRC/vc_shell.sh" "$PREFIX/vc_shell.sh"
+install -m 755 "$SRC/vc_shortcut.sh" "$PREFIX/vc_shortcut.sh"
+install -m 755 "$SRC/vc_shortcut_gui.py" "$PREFIX/vc_shortcut_gui.py"
 [ -f "$SRC/VERSION" ] && install -m 644 "$SRC/VERSION" "$PREFIX/VERSION"
 mkdir -p "$PREFIX/installer"
-for f in install.sh install-gui.sh system-setup.sh voicecommander.py vc_tray.py VERSION; do
+for f in install.sh install-gui.sh system-setup.sh voicecommander.py vc_tray.py vc_languages.py vc_shell.sh vc_shortcut.sh vc_shortcut_gui.py VERSION; do
   [ -f "$SRC/$f" ] && [ "$SRC" != "$PREFIX/installer" ] && install -m 755 "$SRC/$f" "$PREFIX/installer/$f"
 done
 cat > "$BIN/voicecommander" <<EOF
@@ -204,20 +196,41 @@ EOF
 chmod +x "$BIN/voicecommander"
 CMD="$BIN/voicecommander"
 
-if [ -n "$LANG_OPT" ]; then
-  "$VPY" - "$CONFIG" "$LANG_OPT" <<'EOF'
+# ======================================================================= γλώσσες
+if [ -n "$LANG_OPT$LANGS_OPT" ]; then
+  "$VPY" - "$CONFIG" "$LANG_OPT" "$LANGS_OPT" <<'EOF'
 import json, os, sys
-p, lang = sys.argv[1], sys.argv[2]
+p, lang, langs = sys.argv[1:4]
 cfg = {}
 try:
     cfg = json.load(open(p, encoding="utf-8"))
 except Exception:
     pass
-cfg["language"] = lang
+if langs:
+    cfg["languages"] = [c for c in dict.fromkeys(langs.replace(",", " ").split())]
+if lang:
+    cfg["language"] = lang
 os.makedirs(os.path.dirname(p), exist_ok=True)
 json.dump(cfg, open(p, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
 EOF
 fi
+
+# ======================================================================= ανάγνωση εξόδου εντολών
+if [ "$NO_VOICE" = 0 ]; then
+  say "Φυσική φωνή για ανάγνωση (piper, ~60 MB ανά γλώσσα)…"
+  if "$UV" pip install -q --python "$VPY" piper-tts && "$CMD" get-voices; then :
+  else warn "Η φωνή piper δεν εγκαταστάθηκε — η ανάγνωση θα γίνεται με espeak-ng (αν υπάρχει)"; fi
+fi
+if [ "$NO_SHELL" = 0 ]; then
+  say "Ανάγνωση εξόδου εντολών τερματικού (bash/zsh)…"
+  for f in "${SHELL_RCS[@]}"; do
+    case "$f" in *zshrc) [ -f "$f" ] || continue ;; *) [ -f "$f" ] || touch "$f" ;; esac
+    wm_block_add "$f" "[ -f '$PREFIX/vc_shell.sh' ] && VC_CMD='$CMD' . '$PREFIX/vc_shell.sh'"
+  done
+else
+  for f in "${SHELL_RCS[@]}"; do wm_block_remove "$f"; done
+fi
+
 
 # ======================================================================= μενού εφαρμογών / autostart
 mkdir -p "$APPS" "$AUTOSTART"
@@ -241,6 +254,17 @@ Icon=media-record
 NoDisplay=true
 Terminal=false
 EOF
+cat > "$APPS/voicecommander-shortcut.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=VoiceCommander — Πλήκτρο συντόμευσης
+Comment=Επιλογή του πλήκτρου που ξεκινά/σταματά την υπαγόρευση
+Exec=$CMD shortcut choose
+Icon=preferences-desktop-keyboard-shortcuts
+Categories=Utility;Settings;
+Keywords=shortcut;hotkey;keyboard;συντόμευση;πλήκτρο;
+Terminal=false
+EOF
 cat > "$APPS/voicecommander-installer.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -259,92 +283,19 @@ fi
 have update-desktop-database && update-desktop-database "$APPS" >/dev/null 2>&1 || true
 
 # ======================================================================= πλήκτρο συντόμευσης
-add_to_gvariant_list() {  # $1 = τρέχουσα λίστα, $2 = στοιχείο
-  local cur="$1" item="$2"
-  if grep -q "'$item'" <<<"$cur"; then printf '%s' "$cur"
-  elif [ -z "$cur" ] || [ "$cur" = "@as []" ] || [ "$cur" = "[]" ]; then printf "['%s']" "$item"
-  else printf "%s, '%s']" "${cur%]*}" "$item"; fi
-}
-
 MANUAL_SHORTCUT=""
-SHORTCUT_MSG="Ctrl+Alt+V"
+SHORTCUT_MSG=""
 if [ "$SKIP_SHORTCUT" = 0 ]; then
-  say "Ρύθμιση πλήκτρου συντόμευσης Ctrl+Alt+V…"
-  sc_fail() { MANUAL_SHORTCUT=1; }   # αποτυχία συντόμευσης ≠ αποτυχία εγκατάστασης
-  case "$DE" in
-    *xfce*)
-      xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/$SHORTCUT_X" -n -t string -s "$CMD toggle" 2>/dev/null ||
-        xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/$SHORTCUT_X" -s "$CMD toggle" || sc_fail ;;
-    *cinnamon*)
-      p=/org/cinnamon/desktop/keybindings/custom-keybindings/voicecommander/
-      dconf write ${p}name "'VoiceCommander'" || sc_fail
-      dconf write ${p}command "'$CMD toggle'" || sc_fail
-      dconf write ${p}binding "['$SHORTCUT_X']" || sc_fail
-      dconf write /org/cinnamon/desktop/keybindings/custom-list \
-        "$(add_to_gvariant_list "$(dconf read /org/cinnamon/desktop/keybindings/custom-list)" voicecommander)" || sc_fail ;;
-    *mate*)
-      p=/org/mate/desktop/keybindings/voicecommander/
-      dconf write ${p}name "'VoiceCommander'" || sc_fail
-      dconf write ${p}action "'$CMD toggle'" || sc_fail
-      dconf write ${p}binding "'$SHORTCUT_X'" || sc_fail ;;
-    *cosmic*)
-      mkdir -p "$(dirname "$COSMIC_CFG")"
-      [ -f "$COSMIC_CFG" ] && sed -i '/voicecommander toggle/d' "$COSMIC_CFG"
-      "$VPY" - "$COSMIC_CFG" "    (modifiers: [Ctrl, Alt], key: \"v\"): Spawn(\"$CMD toggle\")," <<'PYEOF' || sc_fail
-import os, sys
-p, entry = sys.argv[1], sys.argv[2]
-s = open(p, encoding="utf-8").read() if os.path.exists(p) else ""
-i = s.rfind("}")
-if i < 0:
-    s = "{\n" + entry + "\n}\n"
-else:
-    body = s[:i].rstrip()
-    if not body.endswith(("{", ",")):
-        body += ","
-    s = body + "\n" + entry + "\n}\n"
-open(p, "w", encoding="utf-8").write(s)
-PYEOF
-      ;;
-    *lxqt*)
-      mkdir -p "$(dirname "$LXQT_CFG")"
-      lxqt_add() {
-        lxqt_remove
-        printf '[Control%%2BAlt%%2BV.%s]\nComment=VoiceCommander\nEnabled=true\nExec=%s, toggle\n\n' \
-          "$((RANDOM + 1000))" "$CMD" >> "$LXQT_CFG"
-      }
-      lxqt_edit lxqt_add || sc_fail ;;
-    *gnome*|*unity*|*budgie*|*pantheon*|*pop*)
-      if have gsettings && grep -q org.gnome.settings-daemon.plugins.media-keys <<<"$(gsettings list-schemas 2>/dev/null)"; then
-        base=org.gnome.settings-daemon.plugins.media-keys
-        path=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/voicecommander/
-        gsettings set $base custom-keybindings "$(add_to_gvariant_list "$(gsettings get $base custom-keybindings)" "$path")" || sc_fail
-        gsettings set "$base.custom-keybinding:$path" name "VoiceCommander" || sc_fail
-        gsettings set "$base.custom-keybinding:$path" command "$CMD toggle" || sc_fail
-        gsettings set "$base.custom-keybinding:$path" binding "$SHORTCUT_X" || sc_fail
-      else MANUAL_SHORTCUT=1; fi ;;
-    *kde*|*plasma*)
-      KW="$(command -v kwriteconfig6 || command -v kwriteconfig5 || true)"
-      if [ -n "$KW" ]; then
-        "$KW" --file kglobalshortcutsrc --group services --group voicecommander-toggle.desktop --key _launch "$SHORTCUT_KDE" || sc_fail
-        NEED_RELOGIN=1
-      else MANUAL_SHORTCUT=1; fi ;;
-    *sway*)
-      if [ -n "$SWAY_CFG" ]; then
-        wm_block_add "$SWAY_CFG" "bindsym Ctrl+Mod1+v exec $CMD toggle"
-        swaymsg reload >/dev/null 2>&1 || true
-      else MANUAL_SHORTCUT=1; SHORTCUT_MSG="Sway (~/.config/sway/config): bindsym Ctrl+Mod1+v exec $CMD toggle"; fi ;;
-    *hyprland*)
-      if [ -n "$HYPR_CFG" ]; then
-        wm_block_add "$HYPR_CFG" "bind = CTRL ALT, V, exec, $CMD toggle"
-      else MANUAL_SHORTCUT=1; SHORTCUT_MSG="Hyprland (~/.config/hypr/hyprland.conf): bind = CTRL ALT, V, exec, $CMD toggle"; fi ;;
-    *i3*)
-      if [ -n "$I3_CFG" ]; then
-        wm_block_add "$I3_CFG" "bindsym Ctrl+Mod1+v exec --no-startup-id $CMD toggle"
-        i3-msg reload >/dev/null 2>&1 || true
-      else MANUAL_SHORTCUT=1; SHORTCUT_MSG="i3 (~/.config/i3/config): bindsym Ctrl+Mod1+v exec --no-startup-id $CMD toggle"; fi ;;
-    *) MANUAL_SHORTCUT=1 ;;
-  esac
-  [ -n "$MANUAL_SHORTCUT" ] && warn "Ορίστε χειροκίνητα συντόμευση → $CMD toggle  ($SHORTCUT_MSG)"
+  [ -n "$SHORTCUT_KEY" ] || SHORTCUT_KEY="$(bash "$PREFIX/vc_shortcut.sh" show)"
+  [ "$SHORTCUT_KEY" = "—" ] && SHORTCUT_KEY="Ctrl+Alt+V"
+  say "Ρύθμιση πλήκτρου συντόμευσης $SHORTCUT_KEY…"
+  rc=0; out="$(VC_CMD="$CMD" bash "$PREFIX/vc_shortcut.sh" set "$SHORTCUT_KEY" 2>&1)" || rc=$?
+  [ $rc = 2 ] && die "$out"
+  grep -q "^RELOGIN" <<<"$out" && NEED_RELOGIN=1
+  if [ $rc != 0 ]; then
+    MANUAL_SHORTCUT=1; SHORTCUT_MSG="$(sed -n 's/^MANUAL: //p' <<<"$out")"
+    warn "Ορίστε χειροκίνητα συντόμευση → $SHORTCUT_MSG"
+  fi
 fi
 
 if [ -t 1 ]; then
@@ -380,7 +331,10 @@ if [ -t 1 ]; then
 cat <<EOF
 
 ✅ Έτοιμο!
-   • Ctrl+Alt+V → μιλήστε → Ctrl+Alt+V: το κείμενο γράφεται στο ενεργό παράθυρο.
+   • ${SHORTCUT_KEY:-Συντόμευση} → μιλήστε → ξανά: το κείμενο γράφεται στο ενεργό παράθυρο.
+   • Αλλαγή πλήκτρου: από το εικονίδιο ή  voicecommander shortcut choose
+   • Στο τερματικό, πείτε «διάβασε την έξοδο» και η έξοδος της επόμενης εντολής θα διαβαστεί
+     (σε νέα τερματικά). Ή: voicecommander read next | on | off
    • Διάγνωση: voicecommander doctor · Ρυθμίσεις: ~/.config/voicecommander/config.json
    • Ενημέρωση/Απεγκατάσταση: από το μενού εφαρμογών ή ./install.sh --uninstall
 EOF
