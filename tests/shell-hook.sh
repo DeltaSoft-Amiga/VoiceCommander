@@ -13,6 +13,9 @@ EOF
 chmod +x "$T/fakevc"
 printf 'PS1="$ "\nVC_CMD=%s\n. %s/vc_shell.sh\n' "$T/fakevc" "$HERE" > "$T/bashrc"
 printf 'PS1="%%# "\nVC_CMD=%s\n. %s/vc_shell.sh\n' "$T/fakevc" "$HERE" > "$T/z/.zshrc"
+# Το καθολικό zshrc του Ubuntu τρέχει compinit, που σε μηχανήματα CI ρωτά για «insecure directories»
+# και τρώει την είσοδο της δοκιμής.
+echo 'skip_global_compinit=1' > "$T/z/.zshenv"
 
 fail=0
 check() {   # $1 = shell, $2 = περιγραφή, $3 = αναμενόμενο log (grep -F, γραμμές με |)
